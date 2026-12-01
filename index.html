@@ -29,14 +29,14 @@ td,th{text-align:left;padding:7px;border-bottom:1px solid #344955;font-variant-n
 .leaflet-control-layers{color:#172631}
 .leaflet-control-attribution{font-size:10px}
 @media(max-width:600px){#map{height:55vh;min-height:330px}.wrap{padding:9px}}
-</style>
+.depthlabel{color:#12436a;font:bold 10px system-ui;text-shadow:1px 1px white,-1px -1px white;white-space:nowrap}.fullmap #map{height:80vh}.fullmap .panel{display:none}select{padding:8px;border-radius:6px} </style>
 </head>
 <body>
-<header><h1>⚓ Terrova Route Lab</h1><p>Prototype 0.2 · Import GPX, visualisation bathymétrique et vérification de parcours</p></header>
+<header><h1>⚓ Terrova Route Lab</h1><p>V0.3 · Bathymétrie SHOM et création de parcours</p></header>
 <div class="wrap">
   <div class="bar">
     <label class="file">Importer un GPX<input id="file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml"></label>
-    <button id="demo">Charger Route 005 (exemple)</button>
+    <button id="draw">Tracer un parcours</button><button id="full">Plein écran</button><label>Courbes <select id="interval"><option>2</option><option selected>5</option><option>10</option></select> m</label><button id="demo">Charger Route 005 (exemple)</button>
     <button id="export" disabled>Exporter GPX</button>
     <button id="clear" class="danger">Effacer</button>
     <span id="status" class="status">En attente d'un fichier GPX.</span>
@@ -47,7 +47,7 @@ td,th{text-align:left;padding:7px;border-bottom:1px solid #344955;font-variant-n
       <h2 id="routeTitle">Aucun parcours chargé</h2>
       <p id="summary">Importe un fichier GPX Navionics pour afficher ses points.</p>
       <div class="tablewrap"><table><thead><tr><th>#</th><th>Latitude</th><th>Longitude</th></tr></thead><tbody id="points"></tbody></table></div>
-      <p class="small ok">Cartographie bathymétrique : EMODnet Bathymetry. Active/désactive les couches dans le sélecteur en haut à droite de la carte.</p>
+      <p class="small ok">SHOM Litto3D Corse 2017–2018 · 100 dalles · altitudes négatives IGN78, pas zéro hydrographique. EMODnet facultatif.</p>
       <p class="small warning">Limite importante : les courbes EMODnet générales sont espacées de 50, 100, 200, 500, 1 000, 2 000 et 5 000 m. Elles ne reproduisent donc pas la finesse des courbes Navionics (5 ou 10 m). La couverture et la résolution peuvent varier localement.</p>
       <p class="small warning">Sécurité : ce prototype ne se connecte pas au Minn Kota et n'envoie aucune commande au moteur. Les données bathymétriques sont indicatives et ne remplacent pas une carte marine officielle ni les instruments de navigation.</p>
     </section>
@@ -57,7 +57,7 @@ td,th{text-align:left;padding:7px;border-bottom:1px solid #344955;font-variant-n
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map = L.map('map').setView([41.9218, 8.7501], 13);
+const map = L.map('map',{preferCanvas:true}).setView([41.9218, 8.7501], 13);
 
 const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
@@ -120,15 +120,14 @@ function render(){
   const ll=route.map(p=>[p.lat,p.lon]);
   line=L.polyline(ll,{color:'#29b6a6',weight:4}).addTo(map);
   route.forEach((p,i)=>{
-    markers.push(L.circleMarker([p.lat,p.lon],{radius:6,color:'#fff',weight:2,fillColor:'#147d86',fillOpacity:1})
-      .bindTooltip('Point '+(i+1)).addTo(map));
+    const m=L.marker([p.lat,p.lon],{draggable:true}).bindTooltip('Point '+(i+1)).addTo(map); markers.push(m); m.on('dragend',()=>{const q=m.getLatLng();route[i]={lat:q.lat,lon:q.lng};render()});
     const tr=document.createElement('tr');
     [i+1,p.lat.toFixed(6),p.lon.toFixed(6)].forEach(v=>{
       const td=document.createElement('td'); td.textContent=v; tr.appendChild(td);
     });
-    $('points').appendChild(tr);
+    const td=document.createElement('td'); const b=document.createElement('button');b.textContent='Supprimer';b.onclick=()=>{route.splice(i,1);render()};td.append(b);tr.append(td);$('points').appendChild(tr);
   });
-  map.fitBounds(line.getBounds(),{padding:[25,25]});
+  
   let metres=0;
   for(let i=1;i<route.length;i++) metres+=dist(route[i-1],route[i]);
   $('routeTitle').textContent=routeName;
@@ -147,7 +146,7 @@ function parseGPX(txt){
   if(!pts.length) throw Error('Aucun point de route ou de trace trouvé.');
   route=pts;
   routeName=doc.getElementsByTagNameNS('*','name')[0]?.textContent||'Route importée';
-  render();
+  render(); map.fitBounds(line.getBounds(),{padding:[25,25],maxZoom:17});
 }
 
 $('file').addEventListener('change',async e=>{
@@ -182,6 +181,15 @@ $('export').onclick=()=>{
   a.href=URL.createObjectURL(new Blob([xml],{type:'application/gpx+xml'}));
   a.download='terrova-route.gpx'; a.click(); URL.revokeObjectURL(a.href);
 };
+
+let drawing=false;
+$('draw').onclick=()=>{drawing=!drawing;$('draw').textContent=drawing?'Terminer le tracé':'Tracer un parcours';};
+map.on('click',e=>{if(drawing){routeName='Parcours manuel';route.push({lat:e.latlng.lat,lon:e.latlng.lng});render()}});
+$('full').onclick=()=>{document.body.classList.toggle('fullmap');setTimeout(()=>map.invalidateSize(),100)};
+const bath=L.layerGroup().addTo(map); const labels=L.layerGroup().addTo(map); let data=[];
+function redrawBath(){bath.clearLayers();labels.clearLayers();const step=Number($('interval').value), bounds=map.getBounds().pad(.1), zoom=map.getZoom(), used=new Set();for(const [d,pts] of data){if(d%step||!bounds.intersects(L.latLngBounds(pts)))continue; const color=`hsl(205, 75%, ${Math.max(25,65-d*.45)}%)`;L.polyline(pts,{color,weight:d%10===0?1.6:.8,opacity:.85,interactive:false}).addTo(bath);if(zoom>=14&&pts.length>=12){const q=pts[Math.floor(pts.length/2)], pix=map.latLngToContainerPoint(q), key=Math.floor(pix.x/90)+','+Math.floor(pix.y/55);if(!used.has(key)&&bounds.contains(q)){used.add(key);L.marker(q,{interactive:false,icon:L.divIcon({className:'depthlabel',html:d+' m',iconSize:[40,16]})}).addTo(labels)}}}}
+$('interval').onchange=redrawBath;map.on('moveend',redrawBath);
+fetch('contours.json').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json()}).then(a=>{data=a;$('status').textContent='Bathymétrie SHOM chargée';redrawBath()}).catch(e=>{$('status').textContent='Données SHOM non chargées : '+e.message});
 </script>
 </body>
 </html>
